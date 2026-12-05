@@ -58,19 +58,43 @@ class Detector:
         self.labels = labels
         self.lock = threading.Lock()
         device = "cpu"
-        try:
-            self.itp = Interpreter(
-                model_path=model_path,
-                experimental_delegates=[load_delegate("libedgetpu.so.1.0")],
+        delegate_error = None
+        for candidate in (
+            "libedgetpu.so.1.0",
+            "/lib/x86_64-linux-gnu/libedgetpu.so.1.0",
+            "/usr/lib/libedgetpu.so.1.0",
+        ):
+            try:
+                self.itp = Interpreter(
+                    model_path=model_path,
+                    experimental_delegates=[load_delegate(candidate)],
+                )
+                device = "edgetpu"
+                break
+            except Exception as exc:  # noqa: BLE001
+                delegate_error = exc
+        if device != "edgetpu":
+            log.warning(
+                "Edge TPU delegate unavailable (%s) — trying CPU. If this is "
+                "unexpected, check that the Coral USB device is passed through "
+                "to the VM.",
+                delegate_error,
             )
-            device = "edgetpu"
-        except Exception as exc:  # noqa: BLE001
-            log.warning("Edge TPU unavailable (%s) — falling back to CPU", exc)
             self.itp = Interpreter(model_path=model_path)
+            try:
+                self.itp.allocate_tensors()
+            except Exception:
+                raise SystemExit(
+                    "Coral Vision: no Edge TPU device found, and this model "
+                    "requires the Edge TPU runtime (custom op not resolvable "
+                    "on CPU). Pass the Coral through to the VM and restart "
+                    "the add-on, or set model_url to a plain CPU tflite model."
+                )
         self.device = device
         self.model_path = model_path
 
-        self.itp.allocate_tensors()
+        if device == "edgetpu":
+            self.itp.allocate_tensors()
         self.in_detail = self.itp.get_input_details()[0]
         shape = self.in_detail["shape"]
         if shape[-1] in (1, 3):
